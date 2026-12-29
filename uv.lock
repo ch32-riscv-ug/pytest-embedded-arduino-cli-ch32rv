@@ -177,7 +177,7 @@ wheels = [
 
 [[package]]
 name = "pytest-embedded-arduino-cli-ch32rv"
-version = "0.0.10"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "pexpect" },
