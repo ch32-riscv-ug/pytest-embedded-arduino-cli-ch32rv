@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = ROOT / "pyproject.toml"
 INIT_FILE = ROOT / "src" / "pytest_embedded_arduino_cli_ch32rv" / "__init__.py"
 CHANGELOG = ROOT / "CHANGELOG.md"
+LOCK = ROOT / "uv.lock"
 
 
 def update_pyproject(version: str) -> None:
@@ -21,6 +22,8 @@ def update_pyproject(version: str) -> None:
     )
     if not re.search(r'(?m)^version = "[^"]+"$', text):
         raise RuntimeError("Failed to update version in pyproject.toml")
+    if re.fullmatch(r"[1-9]\d*\.\d+\.\d+", version):   # a formal release: no longer a beta
+        updated = updated.replace('"Development Status :: 4 - Beta"', '"Development Status :: 5 - Production/Stable"')
     PYPROJECT.write_text(updated, encoding="utf-8")
 
 
@@ -35,6 +38,22 @@ def update_init(version: str) -> None:
     if not re.search(r'(?m)^__version__ = "[^"]+"$', text):
         raise RuntimeError("Failed to update __version__ in __init__.py")
     INIT_FILE.write_text(updated, encoding="utf-8")
+
+
+def update_lock(version: str) -> None:
+    """The project's own entry in uv.lock (the editable one) carries the version too: set it here, so the release
+    commit has uv.lock in step instead of the next `uv sync` rewriting it. Nothing else in the lock changes."""
+    if not LOCK.exists():
+        return
+    text = LOCK.read_text(encoding="utf-8")
+    name = re.search(r'(?m)^name = "([^"]+)"$', PYPROJECT.read_text(encoding="utf-8")).group(1)
+    pattern = re.compile(
+        r'(\[\[package\]\]\nname = "' + re.escape(name) + r'"\nversion = ")[^"]+("\nsource = \{ editable = "\." \})'
+    )
+    updated, count = pattern.subn(lambda m: m.group(1) + version + m.group(2), text)
+    if count != 1:
+        raise RuntimeError(f"Failed to update the version of {name} in uv.lock")
+    LOCK.write_text(updated, encoding="utf-8")
 
 
 def update_changelog(version: str) -> None:
@@ -69,19 +88,48 @@ def update_changelog(version: str) -> None:
     CHANGELOG.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
 
 
+def current_version() -> str:
+    match = re.search(r'(?m)^version = "([^"]+)"$', PYPROJECT.read_text(encoding="utf-8"))
+    if not match:
+        raise RuntimeError("No version in pyproject.toml")
+    return match.group(1)
+
+
+def bumped(version: str, level: str) -> str:
+    """The next release after `version` at `level` (patch / minor / major); a pre-release (0.1.0b1) goes to its own
+    X.Y.Z at patch, and to the next minor / major otherwise."""
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)((a|b|rc)\d+)?", version)
+    if not match:
+        raise SystemExit(f"The current version {version!r} is not X.Y.Z or X.Y.Z{{a|b|rc}}N")
+    major, minor, patch = (int(x) for x in match.group(1, 2, 3))
+    pre = match.group(4) is not None
+    if level == "major":
+        return f"{major + 1}.0.0"
+    if level == "minor":
+        return f"{major}.{minor + 1}.0"
+    return f"{major}.{minor}.{patch if pre else patch + 1}"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare release version and changelog.")
-    parser.add_argument("--version", required=True, help="Release version (e.g. 0.1.0, 0.1.0b1)")
+    parser.add_argument("--version", default="", help="Release version (e.g. 0.1.0, 0.1.0b1); empty: --level decides")
+    parser.add_argument("--level", choices=("patch", "minor", "major"), default="patch",
+                        help="The part of the current version to bump when --version is empty")
+    parser.add_argument("--github-output", default="", help="Append version=<the release version> to this file")
     args = parser.parse_args()
 
-    version = args.version.strip()
+    version = args.version.strip() or bumped(current_version(), args.level)
     # X.Y.Z, optionally a PEP 440 pre-release (0.1.0b1, 1.0.0rc1)
     if not re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+)?", version):
         raise SystemExit("Version must be X.Y.Z or X.Y.Z{a|b|rc}N")
 
     update_pyproject(version)
     update_init(version)
+    update_lock(version)
     update_changelog(version)
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as out:
+            out.write(f"version={version}\n")
     print(f"Prepared release: {version}")
 
 
